@@ -31,6 +31,14 @@ que o `zig cc` não aceita (`--`, target sem `unknown`, `-march=x86-64-v3`,
 `--push-state`/`--pop-state` do linker). Nenhum Clang externo é necessário.
 
 ```sh
+mise run ci        # check + lint + test + build nativo
+mise run preview   # binários snapshot do GoReleaser (linux amd64/arm64, darwin arm64)
+mise run release -- next
+```
+
+Ou diretamente:
+
+```sh
 mise exec -- blood check
 mise exec -- blood lint
 mise exec -- blood test
@@ -38,6 +46,10 @@ mise exec -- blood test --engine vm
 mise exec -- blood build main.blood -o bmatrix
 ./bmatrix
 ```
+
+O build por plataforma fica na task `build:target`; o `.goreleaser.yaml` apenas
+orquestra a matriz e chama essa task via hook. O workflow `Autorelease` roda CI
+e snapshot preview em PR/main e publica o release no `workflow_dispatch`.
 
 ## Uso
 

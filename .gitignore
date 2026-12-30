@@ -1,4 +1,6 @@
 .blood/
 /bmatrix
+/dist/
+/zig-out/
 *.o
 *.tmp

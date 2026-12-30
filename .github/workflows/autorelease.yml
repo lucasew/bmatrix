@@ -1,0 +1,64 @@
+name: Autorelease
+
+on:
+  push:
+    branches:
+      - main
+    # Do not trigger on tags: mise release mints a tag, which would re-enter
+    # this workflow and publish twice.
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      new_version:
+        description: 'New tag version'
+        type: choice
+        default: 'next'
+        options:
+          - next
+          - patch
+          - minor
+          - major
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  autorelease:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Setup git config
+        run: |
+          git config user.name actions-bot
+          git config user.email actions-bot@users.noreply.github.com
+
+      - uses: jdx/mise-action@dba19683ed58901619b14f395a24841710cb4925 # v4
+
+      - name: CI
+        run: mise run ci
+
+      - name: Validate GoReleaser config
+        run: mise run release:check
+
+      - name: Snapshot preview build (PR / main)
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        run: mise run preview
+
+      - name: Make release if everything looks right
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NEW_VERSION: ${{ github.event.inputs.new_version }}
+        run: mise run release -- "${NEW_VERSION:-next}"
