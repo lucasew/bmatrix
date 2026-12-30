@@ -6,6 +6,7 @@ zig = "0.15.2"
 
 [env]
 BLOOD_CC = "{{config_root}}/scripts/zig-clang"
+BLOOD_DIRECT_LD = "0"
 
 [tasks.ci]
 description = "Check, lint, test and build the native binary"
