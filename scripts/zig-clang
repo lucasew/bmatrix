@@ -10,13 +10,23 @@ else
 fi
 
 args=()
-for a in "$@"; do
+while [ "$#" -gt 0 ]; do
+    a="$1"
+    shift
     case "$a" in
         --)
             # Blood separates options from input files with a standalone `--`; zig cc rejects it.
             continue
             ;;
-        -Wl,--push-state|-Wl,--pop-state|-Wl,-z,pack-relative-relocs|-Wl,-z,nopack-relative-relocs)
+        -fuse-ld|--ld-path)
+            # Blood selects the host's system lld (lld-22, etc.); zig cc uses its bundled linker.
+            shift || true
+            continue
+            ;;
+        -fuse-ld=*|--ld-path=*)
+            continue
+            ;;
+        -Wl,--push-state|-Wl,--pop-state|-Wl,-z,pack-relative-relocs|-Wl,-z,nopack-relative-relocs|-Wl,--no-dependent-libraries|-Wl,--undefined-version|-Wl,--icf=*)
             # Zig's bundled linker does not implement these ELF link options.
             continue
             ;;
