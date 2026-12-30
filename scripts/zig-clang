@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Adapter so Blood (which invokes a Clang-compatible compiler) can build with `zig cc`.
+# It translates the few driver flags Blood emits that zig cc's driver/linker does not accept.
+set -euo pipefail
+
+if command -v zig >/dev/null 2>&1; then
+    zig_cmd=(zig)
+else
+    zig_cmd=(mise exec zig -- zig)
+fi
+
+args=()
+for a in "$@"; do
+    case "$a" in
+        --)
+            # Blood separates options from input files with a standalone `--`; zig cc rejects it.
+            continue
+            ;;
+        -Wl,--push-state|-Wl,--pop-state|-Wl,-z,pack-relative-relocs)
+            # Zig's bundled linker does not implement these ELF link options.
+            continue
+            ;;
+        --target=*unknown-*)
+            # zig spells these triples without the `unknown` vendor field.
+            a="${a//-unknown-/-}"
+            ;;
+        -march=x86-64*)
+            # zig names x86-64 CPU levels with underscores (x86_64_v3, etc.).
+            a="-march=$(printf '%s' "${a#-march=}" | tr '-' '_')"
+            ;;
+    esac
+    args+=("$a")
+done
+
+exec "${zig_cmd[@]}" cc "${args[@]}"

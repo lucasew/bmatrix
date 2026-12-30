@@ -1,0 +1,6 @@
+[tools]
+"github:anomalyco/blood" = "0.0.28"
+zig = "0.15.2"
+
+[env]
+BLOOD_CC = "{{config_root}}/scripts/zig-clang"

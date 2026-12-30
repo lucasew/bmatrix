@@ -1,0 +1,439 @@
+/// bmatrix: a Blood port of cmatrix by Chris Allegretta and Abishek V Ashok.
+///
+/// The terminal host, raw-mode entry/exit and diff renderer come from Blood's `terminal`
+/// package; the falling-stream simulation lives in `matrix.blood`.
+namespace bmatrix
+
+pub enum ParseResult {
+    Help,
+    Version,
+    Error { message: str },
+    Run { options: Options },
+}
+
+@derive(Copy, Eq)
+pub enum KeyOutcome { Continue, Quit }
+
+pub fn usage_text() -> str {
+    """
+ Usage: bmatrix -[abBcfhlsmVxk] [-u delay] [-C color] [-t tty] [-M message]
+ -a: Asynchronous scroll
+ -b: Bold characters on
+ -B: All bold characters (overrides -b)
+ -c: Use Japanese characters as seen in the original matrix. Requires appropriate fonts
+ -f: Force the linux $$TERM type to be on
+ -l: Linux mode (uses matrix console font)
+ -L: Lock mode (can be closed from another terminal)
+ -o: Use old-style scrolling
+ -h: Print usage and exit
+ -n: No bold characters (overrides -b and -B, default)
+ -s: "Screensaver" mode, exits on first keystroke
+ -x: X window mode, use if your xterm is using mtx.pcf
+ -V: Print version information and exit
+ -M [message]: Prints your message in the center of the screen. Overrides -L's default message.
+ -u delay (0 - 10, default 4): Screen update delay
+ -C [color]: Use this color for matrix (default green)
+ -r: rainbow mode
+ -m: lambda mode
+ -k: Characters change while scrolling. (Works without -o opt.)
+ -t [tty]: Set tty to use
+"""
+}
+
+pub fn version_text() -> str {
+    """
+ bmatrix 0.1.0 (Blood port of cmatrix)
+ Original cmatrix: Copyright (C) 1999-2017 Chris Allegretta
+                   Copyright (C) 2017-Present Abishek V Ashok
+ Web: https://github.com/abishekvashok/cmatrix
+"""
+}
+
+priv fn color_name_eq(name: str, want: str) -> bool {
+    let n: u64 = name.len()
+    n == want.len() && std.bytes.eq_ignore_ascii_case(name, 0u64, n, want)
+}
+
+/// Maps the eight ncurses colour names cmatrix accepts to ANSI colour indices.
+pub fn parse_color(name: str) -> Option<u8> {
+    if color_name_eq(name, "green") {
+        .Some(2u8)
+    } else if color_name_eq(name, "red") {
+        .Some(1u8)
+    } else if color_name_eq(name, "blue") {
+        .Some(4u8)
+    } else if color_name_eq(name, "white") {
+        .Some(7u8)
+    } else if color_name_eq(name, "yellow") {
+        .Some(3u8)
+    } else if color_name_eq(name, "cyan") {
+        .Some(6u8)
+    } else if color_name_eq(name, "magenta") {
+        .Some(5u8)
+    } else if color_name_eq(name, "black") {
+        .Some(0u8)
+    } else {
+        .None
+    }
+}
+
+priv const COLOR_ERROR: str = " Invalid color selection\n Valid colors are green, red, blue, white, yellow, cyan, magenta and black.\n"
+
+/// getopt-style short option parsing, matching cmatrix's option set and ordering.
+pub fn parse_args(args: [str]) -> ParseResult {
+    let opts = Options {}
+    let i: u64 = 0u64
+    while i < args.len() {
+        let arg: str = args[i]
+        if arg == "--help" {
+            return ParseResult.Help
+        }
+        if arg == "--version" {
+            return ParseResult.Version
+        }
+        if arg.len() > 1u64 && arg.byte(0) == '-' {
+            let j: u64 = 1u64
+            let stop: bool = false
+            while j < arg.len() && !stop {
+                let c: u8 = arg.byte(j)
+                if c == 'h' {
+                    return ParseResult.Help
+                } else if c == 'V' {
+                    return ParseResult.Version
+                } else if c == 'a' {
+                    opts.asynch = true
+                } else if c == 'b' {
+                    if opts.bold != BoldMode.All { opts.bold = BoldMode.Half }
+                } else if c == 'B' {
+                    opts.bold = BoldMode.All
+                } else if c == 'c' {
+                    opts.classic = true
+                } else if c == 'f' {
+                    opts.force = true
+                } else if c == 'l' {
+                    opts.console = true
+                } else if c == 'L' {
+                    opts.lock = true
+                    if opts.message.len() == 0u64 {
+                        opts.message = "Computer locked."
+                    }
+                } else if c == 'n' {
+                    opts.bold = BoldMode.None
+                } else if c == 'o' {
+                    opts.oldstyle = true
+                } else if c == 's' {
+                    opts.screensaver = true
+                } else if c == 'x' {
+                    opts.xwindow = true
+                } else if c == 'r' {
+                    opts.rainbow = true
+                } else if c == 'm' {
+                    opts.lambda = true
+                } else if c == 'k' {
+                    opts.changes = true
+                } else if c == 'u' || c == 'C' || c == 't' || c == 'M' {
+                    let has_inline: bool = j + 1u64 < arg.len()
+                    if !has_inline && i + 1u64 >= args.len() {
+                        return ParseResult.Error {
+                            message: "bmatrix: option requires an argument\n",
+                        }
+                    }
+                    let value: str = if has_inline {
+                        arg[(j + 1u64)..]
+                    } else {
+                        i += 1u64
+                        args[i]
+                    }
+                    if c == 'u' {
+                        let parsed: u64 = std.num.parse_u64(value) ?? 0u64
+                        opts.update = if parsed > 10u64 { 10u64 } else { parsed }
+                    } else if c == 'C' {
+                        let chosen: Option<u8> = parse_color(value)
+                        if chosen is .Some(idx) {
+                            opts.color = idx
+                        } else {
+                            return ParseResult.Error { message: COLOR_ERROR }
+                        }
+                    } else if c == 'M' {
+                        opts.message = value.clone()
+                    } else {
+                        opts.tty = value.clone()
+                    }
+                    stop = true
+                } else {
+                    return ParseResult.Error {
+                        message: usage_text(),
+                    }
+                }
+                j += 1u64
+            }
+        }
+        i += 1u64
+    }
+    ParseResult.Run { options: opts }
+}
+
+/// Applies one decoded terminal event to the live options. Key releases, resizes and protocol
+/// replies are ignored here (the Screen already follows resizes on its own).
+pub fn handle_key(mut opts: Options, ev: terminal.Event) -> KeyOutcome {
+    match ev {
+        terminal.Event.Key { code, mods, kind, .. } => {
+            if kind == terminal.KEY_RELEASE { return KeyOutcome.Continue }
+            if opts.screensaver { return KeyOutcome.Quit }
+            let c: u32 = code
+            if c == 3u32 || (c == 'c' && (mods & terminal.MOD_CTRL) != 0u8) {
+                if !opts.lock { return KeyOutcome.Quit }
+                return KeyOutcome.Continue
+            }
+            if c == 'q' {
+                if !opts.lock { return KeyOutcome.Quit }
+            } else if c == 'a' {
+                opts.asynch = !opts.asynch
+            } else if c == 'b' {
+                if opts.bold != BoldMode.All { opts.bold = BoldMode.Half }
+            } else if c == 'B' {
+                opts.bold = BoldMode.All
+            } else if c == 'L' {
+                opts.lock = true
+            } else if c == 'n' {
+                opts.bold = BoldMode.None
+            } else if c >= '0' && c <= '9' {
+                opts.update = (c - '0').to_u64()
+            } else if c == '!' {
+                opts.color = 1u8
+                opts.rainbow = false
+            } else if c == '@' {
+                opts.color = 2u8
+                opts.rainbow = false
+            } else if c == '#' {
+                opts.color = 3u8
+                opts.rainbow = false
+            } else if c == '$' {
+                opts.color = 4u8
+                opts.rainbow = false
+            } else if c == '%' {
+                opts.color = 5u8
+                opts.rainbow = false
+            } else if c == 'r' {
+                opts.rainbow = true
+            } else if c == 'm' {
+                opts.lambda = !opts.lambda
+            } else if c == '^' {
+                opts.color = 6u8
+                opts.rainbow = false
+            } else if c == '&' {
+                opts.color = 7u8
+                opts.rainbow = false
+            } else if c == 'p' || c == 'P' {
+                opts.paused = !opts.paused
+            }
+        }
+        _ => ()
+    }
+    KeyOutcome.Continue
+}
+
+priv fn print_out(s: str) needs { std.sys.Stdio } {
+    let _ = try {
+        std.sys.Stdio.write_out(std.bytes.of_str(s))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn close_fd(fd: i32) needs { std.os.Libc } {
+    let _ = try {
+        std.os.close(move std.os.from_raw(fd))?
+        true
+    } catch {
+        std.os.Errno { .. } => false,
+    }
+}
+
+priv fn open_tty_fd(path: str) -> Option<i32> needs { std.os.Libc } {
+    let opened: i32 = try {
+        std.os.Libc.open(path, std.os.O_RDWR, 0u32)?
+    } catch {
+        std.os.Errno { code: _ } => -1i32,
+    }
+    if opened < 0i32 { .None } else { .Some(opened) }
+}
+
+priv fn open_host_for(opts: Options) -> Option<(terminal.Host, i32)> needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env } {
+    let ho = terminal.HostOptions { mouse: false, kitty: false, probes: false, inline: 0u16 }
+    if opts.tty.len() == 0u64 {
+        .Some((terminal.Host.open_options(ho), -1i32))
+    } else {
+        let maybe_fd: Option<i32> = open_tty_fd(opts.tty)
+        if maybe_fd is .Some(fd) {
+            .Some((terminal.host_open_fds(fd, fd, ho), fd))
+        } else {
+            .None
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys } {
+        let args: Vec<str> = std.os.args()
+        let parsed: ParseResult = parse_args(args)
+        match parsed {
+            .Help => {
+                print_out(usage_text())
+                return 0u8
+            },
+            .Version => {
+                print_out(version_text())
+                return 0u8
+            },
+            .Error { message } => {
+                std.sys.Stdio.eprintln(message)
+                return 1u8
+            },
+            .Run { options } => {
+                let opts = options
+                run_app(mut opts)
+            },
+        }
+    }
+}
+
+priv fn run_app(mut opts: Options) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Stdio } {
+    let opened: Option<(terminal.Host, i32)> = open_host_for(opts)
+    let .Some(pair) = opened else {
+        std.sys.Stdio.eprintln("bmatrix: error: couldn't open tty")
+        return 1u8
+    }
+    let (host, tty_fd) = pair
+    if !terminal.Host.is_tty(host) {
+        let _ = terminal.Host.close(move host)
+        if tty_fd >= 0i32 { close_fd(tty_fd) }
+        std.sys.Stdio.eprintln("bmatrix: error: terminal is not a tty")
+        return 1u8
+    }
+    let sz = terminal.Host.size(host)
+    let cols: u16 = if sz.ws_col == 0u16 { 80u16 } else { sz.ws_col }
+    let rows: u16 = if sz.ws_row == 0u16 { 24u16 } else { sz.ws_row }
+    let screen_opts = terminal.caps_from_env()
+    let screen = terminal.Screen.from_caps(screen_opts, ui.tokens.Theme.Dark, cols, rows)
+    let seed: u64 = std.perf.now_ns()
+    let matrix = Matrix.new(cols.to_u64(), rows.to_u64(), seed, opts.charset())
+    let buf: [u8; 256] = [0; 256]
+    let rev: u64 = 0u64
+    let running: bool = true
+    while running {
+        let want_cols: u64 = screen.cols.to_u64()
+        let want_rows: u64 = screen.rows.to_u64()
+        if want_cols != matrix.cols || want_rows != matrix.rows {
+            matrix.resize(want_cols, want_rows)
+        }
+        matrix.step(opts)
+        draw(mut matrix, mut opts, mut screen.grid)
+        rev += 1u64
+        let frame_bytes: u64 = terminal.Screen.present(mut screen, rev)
+        if !terminal.Host.show(mut host, mut screen, frame_bytes) {
+            running = false
+            break
+        }
+        let wait_ns: u64 = opts.update * 10_000_000u64
+        let deadline: u64 = host.now() + wait_ns
+        if deadline == 0u64 { deadline = 1u64 }
+        while true {
+            let nread: i64 = terminal.Host.read(mut host, deadline, mut buf)
+            if nread < 0i64 {
+                running = false
+                break
+            }
+            if nread == 0i64 { break }
+            terminal.Screen.keys_from_host(mut screen, host)
+            let input = buf[0..nread.to_u64()]
+            let more: bool = true
+            while more {
+                let ev: terminal.Event = terminal.Screen.read_event(mut screen, input)
+                if ev is .None {
+                    more = false
+                } else if handle_key(mut opts, ev) is .Quit {
+                    running = false
+                    break
+                }
+            }
+            break
+        }
+    }
+    let rc: i32 = terminal.Host.close(move host)
+    if tty_fd >= 0i32 { close_fd(tty_fd) }
+    if rc == 0i32 { 0u8 } else { 1u8 }
+}
+
+test "parse_args sets cmatrix flags" {
+    let parsed: ParseResult = parse_args(["-a", "-b", "-C", "red", "-u", "2", "-m", "-r", "-k"])
+    if parsed is .Run { options } {
+        assert options.asynch && options.bold == BoldMode.Half
+        assert options.color == 1u8 && options.update == 2u64
+        assert options.lambda && options.rainbow && options.changes
+    } else {
+        assert false
+    }
+}
+
+test "parse_args handles combined flags, attached values and overrides" {
+    let parsed: ParseResult = parse_args(["-abB", "-u7", "-M", "hello", "-L", "-n"])
+    if parsed is .Run { options } {
+        assert options.asynch && options.bold == BoldMode.None
+        assert options.update == 7u64 && options.message == "hello"
+        assert options.lock
+    } else {
+        assert false
+    }
+    let lock_parsed: ParseResult = parse_args(["-L"])
+    if lock_parsed is .Run { options } {
+        assert options.lock && options.message == "Computer locked."
+    } else {
+        assert false
+    }
+}
+
+test "parse_args reports help, version and bad colors" {
+    assert parse_args(["-h"]) is .Help
+    assert parse_args(["--version"]) is .Version
+    assert parse_args(["-C", "chartreuse"]) is .Error { .. }
+    assert parse_args(["-u"]) is .Error { .. }
+}
+
+test "parse_color is case insensitive and covers every colour" {
+    assert parse_color("Green") == .Some(2u8)
+    assert parse_color("RED") == .Some(1u8)
+    assert parse_color("blue") == .Some(4u8)
+    assert parse_color("white") == .Some(7u8)
+    assert parse_color("yellow") == .Some(3u8)
+    assert parse_color("cyan") == .Some(6u8)
+    assert parse_color("magenta") == .Some(5u8)
+    assert parse_color("black") == .Some(0u8)
+    assert parse_color("purple") is .None
+}
+
+test "keypresses toggle the documented modes" {
+    let opts = Options {}
+    let a = terminal.Event.Key { code: 97u32, mods: 0u8, kind: terminal.KEY_PRESS }
+    assert handle_key(mut opts, a) is .Continue
+    assert opts.asynch
+    let r = terminal.Event.Key { code: 114u32, mods: 0u8, kind: terminal.KEY_PRESS }
+    assert handle_key(mut opts, r) is .Continue
+    assert opts.rainbow
+    let bang = terminal.Event.Key { code: 33u32, mods: 0u8, kind: terminal.KEY_PRESS }
+    assert handle_key(mut opts, bang) is .Continue
+    assert !opts.rainbow && opts.color == 1u8
+    let five = terminal.Event.Key { code: 53u32, mods: 0u8, kind: terminal.KEY_PRESS }
+    assert handle_key(mut opts, five) is .Continue
+    assert opts.update == 5u64
+    let p = terminal.Event.Key { code: 112u32, mods: 0u8, kind: terminal.KEY_PRESS }
+    assert handle_key(mut opts, p) is .Continue
+    assert opts.paused
+    let q = terminal.Event.Key { code: 113u32, mods: 0u8, kind: terminal.KEY_PRESS }
+    assert handle_key(mut opts, q) is .Quit
+    let lock_opts = Options { lock: true, message: "locked" }
+    assert handle_key(mut lock_opts, q) is .Continue
+    let ss = Options { screensaver: true }
+    assert handle_key(mut ss, q) is .Quit
+}
