@@ -1,0 +1,63 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+# vim: set ts=2 sw=2 tw=0 fo=cnqoj
+#
+# Binary-only: archives + checksums. No Homebrew / Docker / nfpm.
+# Blood builds are defined as mise tasks; GoReleaser only orchestrates the matrix
+# and calls `mise run build:target` per target from the build hook.
+
+version: 2
+project_name: bmatrix
+
+builds:
+  - id: bmatrix
+    binary: bmatrix
+    # Blood is not a Go or Zig project. The per-target build hook does the real
+    # work through the mise task; the upstream builder is a no-op that imports
+    # the hook's output into GoReleaser's artifact pipeline.
+    builder: zig
+    tool: "true"
+    targets:
+      - x86_64-linux-gnu
+      - aarch64-linux-gnu
+      - aarch64-macos
+    hooks:
+      pre:
+        - cmd: 'mise run build:target -- "{{ .Os }}/{{ .Arch }}" "zig-out/{{ .Target }}/bin/{{ .Name }}"'
+          output: true
+
+archives:
+  - formats: [tar.gz]
+    name_template: >-
+      {{ .ProjectName }}_
+      {{- title .Os }}_
+      {{- if eq .Arch "amd64" }}x86_64
+      {{- else if eq .Arch "386" }}i386
+      {{- else }}{{ .Arch }}{{ end }}
+      {{- if .Arm }}v{{ .Arm }}{{ end }}
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+snapshot:
+  version_template: "{{ .Tag }}-next"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+      - Merge pull request
+      - Merge branch
+
+release:
+  footer: >-
+
+    ---
+
+    Released by [GoReleaser](https://github.com/goreleaser/goreleaser).

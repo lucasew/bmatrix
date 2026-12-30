@@ -16,7 +16,7 @@ for a in "$@"; do
             # Blood separates options from input files with a standalone `--`; zig cc rejects it.
             continue
             ;;
-        -Wl,--push-state|-Wl,--pop-state|-Wl,-z,pack-relative-relocs)
+        -Wl,--push-state|-Wl,--pop-state|-Wl,-z,pack-relative-relocs|-Wl,-z,nopack-relative-relocs)
             # Zig's bundled linker does not implement these ELF link options.
             continue
             ;;
@@ -24,9 +24,34 @@ for a in "$@"; do
             # zig spells these triples without the `unknown` vendor field.
             a="${a//-unknown-/-}"
             ;;
+        --target=arm64-apple-macosx*)
+            a="--target=aarch64-macos.${a##*macosx}"
+            ;;
+        --target=x86_64-apple-macosx*)
+            a="--target=x86_64-macos.${a##*macosx}"
+            ;;
+        --target=arm64-apple-darwin*)
+            a="--target=aarch64-macos"
+            ;;
+        --target=x86_64-apple-darwin*)
+            a="--target=x86_64-macos"
+            ;;
+        -mcpu=*)
+            # zig names CPU models with underscores (apple_m1, neoverse_n1, ...).
+            a="-mcpu=$(printf '%s' "${a#-mcpu=}" | tr '-' '_')"
+            ;;
         -march=x86-64*)
             # zig names x86-64 CPU levels with underscores (x86_64_v3, etc.).
             a="-march=$(printf '%s' "${a#-march=}" | tr '-' '_')"
+            ;;
+        -march=armv8*)
+            # zig takes a CPU name plus features (-mcpu=generic+dotprod+lse), not GCC -march.
+            features="${a#*+}"
+            if [ "$features" = "$a" ]; then
+                a="-mcpu=generic"
+            else
+                a="-mcpu=generic+$features"
+            fi
             ;;
     esac
     args+=("$a")

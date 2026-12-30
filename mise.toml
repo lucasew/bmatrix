@@ -1,6 +1,71 @@
 [tools]
 "github:anomalyco/blood" = "0.0.28"
+goreleaser = "2.17.0"
+svu = "3.3.0"
 zig = "0.15.2"
 
 [env]
 BLOOD_CC = "{{config_root}}/scripts/zig-clang"
+
+[tasks.ci]
+description = "Check, lint, test and build the native binary"
+run = """
+blood check
+blood lint
+blood test
+blood build main.blood -o bmatrix
+"""
+
+[tasks."build:target"]
+description = "Build bmatrix for a GoReleaser platform and output path"
+usage = '''
+arg "<platform>" help="Platform in GOOS/GOARCH form"
+arg "<output>" help="Output binary path"
+'''
+run = '''
+set -euo pipefail
+case "${usage_platform}" in
+  linux/amd64) target=linux-x64 ;;
+  linux/arm64) target=linux-arm64 ;;
+  darwin/arm64) target=macos-arm64 ;;
+  *)
+    echo "unsupported target: ${usage_platform}" >&2
+    exit 1
+    ;;
+esac
+mkdir -p "$(dirname "${usage_output}")"
+blood build main.blood --target "$target" -o "${usage_output}"
+'''
+
+[tasks."release:check"]
+description = "Validate .goreleaser.yaml"
+run = "goreleaser check"
+
+[tasks.preview]
+description = "Build snapshot preview binaries with GoReleaser"
+run = "goreleaser build --snapshot --clean"
+
+[tasks.release]
+description = "Tag and release with GoReleaser (svu + goreleaser)"
+depends = ["ci"]
+usage = '''
+arg "<version>" help="New version" {
+  choices "next" "major" "minor" "patch"
+  default "next"
+}
+'''
+run = '''
+set -euo pipefail
+TAG="$(svu "${usage_version}")"
+echo "Releasing tag: $TAG (svu current=$(svu current 2>/dev/null || echo none))"
+if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+  echo "Tag $TAG already exists" >&2
+  exit 1
+fi
+git tag "$TAG"
+if ! goreleaser release --clean; then
+  git tag -d "$TAG"
+  exit 1
+fi
+git push origin "refs/tags/$TAG"
+'''
