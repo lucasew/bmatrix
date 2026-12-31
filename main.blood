@@ -319,6 +319,7 @@ priv fn run_app(mut opts: Options) -> u8 needs { terminal.HostSys, std.os.Libc, 
     let screen = terminal.Screen.from_caps(screen_opts, ui.tokens.Theme.Dark, cols, rows)
     let seed: u64 = std.perf.now_ns()
     let matrix = Matrix.new(cols.to_u64(), rows.to_u64(), seed, opts.charset())
+    let renderer = Renderer.new()
     let buf: [u8; 256] = [0; 256]
     let rev: u64 = 0u64
     let running: bool = true
@@ -329,7 +330,7 @@ priv fn run_app(mut opts: Options) -> u8 needs { terminal.HostSys, std.os.Libc, 
             matrix.resize(want_cols, want_rows)
         }
         matrix.step(opts)
-        draw(mut matrix, mut opts, mut screen.grid)
+        renderer.draw(matrix, opts, mut screen.grid)
         rev += 1u64
         let frame_bytes: u64 = terminal.Screen.present(mut screen, rev)
         if !terminal.Host.show(mut host, mut screen, frame_bytes) {
@@ -337,15 +338,21 @@ priv fn run_app(mut opts: Options) -> u8 needs { terminal.HostSys, std.os.Libc, 
             break
         }
         let wait_ns: u64 = opts.update * 10_000_000u64
-        let deadline: u64 = host.now() + wait_ns
-        if deadline == 0u64 { deadline = 1u64 }
+        let deadline: u64 = if opts.paused {
+            0u64
+        } else {
+            let d: u64 = host.now() + wait_ns
+            if d == 0u64 { 1u64 } else { d }
+        }
         while true {
             let nread: i64 = terminal.Host.read(mut host, deadline, mut buf)
             if nread < 0i64 {
                 running = false
                 break
             }
-            if nread == 0i64 { break }
+            if nread == 0i64 {
+                if deadline == 0u64 { continue } else { break }
+            }
             terminal.Screen.keys_from_host(mut screen, host)
             let input = buf[0..nread.to_u64()]
             let more: bool = true
